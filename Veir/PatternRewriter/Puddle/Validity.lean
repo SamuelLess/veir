@@ -52,6 +52,7 @@ def MatchProg.Supported (prog : MatchProg OpInfo α) : Prop :=
 @[expose]
 def CreateDecl.Supported : CreateDecl OpInfo → Prop
   | .operation opCode _ _ _ _ _ => SupportedOpCode opCode
+  | .operationWithInfo opCode _ _ _ _ _ _ => SupportedOpCode opCode
   | _ => True
 
 /-- Every declaration in a creation program uses supported opcodes. -/
@@ -177,8 +178,10 @@ def requireBindings (shape : MetadataTuple.Shape OpCode Handles) (ctx : HandleCo
   | .unit => true
   | .atom .type => ctx.require handles
   | .atom (.property _) => ctx.require handles
+  | .atom .staticInfo => ctx.require handles
   | .cons .type tail => ctx.require handles.1 && tail.requireBindings ctx handles.2
   | .cons (.property _) tail => ctx.require handles.1 && tail.requireBindings ctx handles.2
+  | .cons .staticInfo tail => ctx.require handles.1 && tail.requireBindings ctx handles.2
 
 /-- Insert every handle described by a metadata tuple shape, requiring each one to be fresh. -/
 @[expose]
@@ -188,10 +191,14 @@ def insertFreshBindings (shape : MetadataTuple.Shape OpCode Handles) (ctx : Hand
   | .unit => some ctx
   | .atom .type => ctx.insertFresh handles
   | .atom (.property _) => ctx.insertFresh handles
+  | .atom .staticInfo => ctx.insertFresh handles
   | .cons .type tail => do
       let ctx ← ctx.insertFresh handles.1
       tail.insertFreshBindings ctx handles.2
   | .cons (.property _) tail => do
+      let ctx ← ctx.insertFresh handles.1
+      tail.insertFreshBindings ctx handles.2
+  | .cons .staticInfo tail => do
       let ctx ← ctx.insertFresh handles.1
       tail.insertFreshBindings ctx handles.2
 
@@ -219,6 +226,9 @@ def MatchDecl.collectBindings (decl : MatchDecl OpCode)
   | @MatchDecl.inspectOperation _ _ _ outputBundle opHandle _ outputs => do
       guard (defined.require opHandle)
       outputBundle.shape.insertFreshBindings defined outputs
+  | .staticInfo opHandle result => do
+      guard (defined.require opHandle)
+      defined.insertFresh result
   | @MatchDecl.applyNative _ _ _ inputBundle inputs _ => do
       guard (inputBundle.shape.requireBindings defined inputs)
       return defined
@@ -241,6 +251,7 @@ def MatchProg.bindingDecls (prog : MatchProg OpInfo α) : List (MatchDecl OpInfo
   let (structural, guards) := prog.decls.partition fun
     | @MatchDecl.applyNative _ _ _ _ _ _ => false
     | @MatchDecl.inspectOperation _ _ _ _ _ _ _ => false
+    | .staticInfo _ _ => false
     | _ => true
   structural.reverse ++ guards
 
@@ -272,6 +283,14 @@ def CreateDecl.checkBindings (ctx : HandleContext) (decl : CreateDecl OpCode)
       guard (ctx.requireMany operands.toList)
       guard (ctx.requireMany resultTypes.toList)
       guard (ctx.require properties)
+      guard (resultHandles.size = resultTypes.size)
+      let defined ← ctx.insertFresh opHandle
+      defined.insertManyFresh resultHandles.toList
+  | .operationWithInfo _ operands resultTypes properties info opHandle resultHandles =>
+      guard (ctx.requireMany operands.toList)
+      guard (ctx.requireMany resultTypes.toList)
+      guard (ctx.require properties)
+      guard (ctx.require info)
       guard (resultHandles.size = resultTypes.size)
       let defined ← ctx.insertFresh opHandle
       defined.insertManyFresh resultHandles.toList
@@ -323,7 +342,8 @@ instance (rule : Pattern OpCode) : Decidable rule.StructurallyWellFormed := by
 
 This section defines the semantic obligation `Pattern.PreservesSemantics` for Puddle patterns.
 
-We assign runtime values to SSA value handles and concrete metadata to type and property handles.
+We assign runtime values to SSA value handles and concrete metadata to type, property, and static
+information handles.
 Operation handles remain structural: their results are represented by the individual SSA value
 handles. The semantic obligation is that for every assignment satisfying the matcher, the creation
 program produces an assignment that refines the root operation's results.
@@ -334,6 +354,8 @@ inductive SemanticBinding where
 | value (value : RuntimeValue) (type : TypeAttr)
 | type (type : TypeAttr)
 | property (opCode : OpCode) (value : propertiesOf opCode)
+/-- The static information of an operation (`OpStaticInfo`). -/
+| staticInfo (info : OpStaticInfo)
 
 /--
 An assignment from handle identifiers to semantic values.
@@ -399,6 +421,12 @@ def SemanticAssignment.bindProperty (assignment : SemanticAssignment)
     (handle : Handle OpCode (.prop opCode)) (value : propertiesOf opCode) : SemanticAssignment :=
   assignment.bind handle.id (.property opCode value)
 
+/-- Binds static information to a static information handle. -/
+@[expose]
+def SemanticAssignment.bindStaticInfo (assignment : SemanticAssignment)
+    (handle : Handle OpCode .staticInfo) (info : OpStaticInfo) : SemanticAssignment :=
+  assignment.bind handle.id (.staticInfo info)
+
 /-- Get the binding of a value handle. -/
 @[expose]
 def SemanticAssignment.getValue (assignment : SemanticAssignment)
@@ -446,6 +474,14 @@ def SemanticAssignment.getProperty (assignment : SemanticAssignment)
     else none
   | _ => none
 
+/-- Get the binding of a static information handle. -/
+@[expose]
+def SemanticAssignment.getStaticInfo (assignment : SemanticAssignment)
+    (handle : Handle OpCode .staticInfo) : Option OpStaticInfo :=
+  match assignment handle.id with
+  | some (.staticInfo info) => some info
+  | _ => none
+
 /--
 Get the bindings of multiple value handles.
 If any handle is unbound or bound with a different kind, return none.
@@ -473,6 +509,7 @@ def resolveSemantic (assignment : SemanticAssignment) (handle : HandleRep)
   match atom with
   | .type => assignment.getType handle
   | .property _ => assignment.getProperty handle
+  | .staticInfo => assignment.getStaticInfo handle
 
 /-- Bind a metadata atom's handle in a semantic assignment. -/
 @[expose]
@@ -481,6 +518,7 @@ def bindSemantic (assignment : SemanticAssignment) (handle : HandleRep)
   match atom with
   | .type => assignment.bindType handle value
   | .property _ => assignment.bindProperty handle value
+  | .staticInfo => assignment.bindStaticInfo handle value
 
 end MetadataTuple.Atom
 
@@ -591,6 +629,10 @@ def MatchDecl.Models (decl : MatchDecl OpCode) (assignment : SemanticAssignment)
     /- Contextual inspection are not reasoned about in our current model, so we only bind the
     matched metadata without constraining it. -/
     ∀ values, k (MetadataTuple.bindSemantic (self := outputBundle) assignment outputs values)
+  | .staticInfo _ infoHandle =>
+    /- The static information is not reflected in this semantics, which interprets operations
+    without it, so it is bound without constraint, like a contextual inspection. -/
+    ∀ info, k (assignment.bindStaticInfo infoHandle info)
   | MatchDecl.applyNative (hInputs := inputBundle) inputs predicate =>
     match MetadataTuple.resolveSemantic (self := inputBundle) assignment inputs with
     | some values => predicate values = true → k assignment
@@ -653,6 +695,9 @@ def CreateDecl.semantics (decl : CreateDecl OpCode) (assignment : SemanticAssign
         InterpretsTo opCode actualProperty resultTypes.toArray operands.toArray results.toArray ∧
           k assignment
     | _, _, _ => False
+  /- This semantics interprets operations without static information, so it cannot justify
+  creating an operation from it, e.g. with a region. -/
+  | .operationWithInfo .. => False
   | @CreateDecl.applyNative _ _ _ _ inputBundle outputBundle inputs rewrite outputs =>
     match MetadataTuple.resolveSemantic (self := inputBundle) assignment inputs >>= rewrite with
     | none => False
@@ -733,11 +778,13 @@ macro "unfoldPuddleBuilder" : tactic =>
     /- Unfold the builder functions -/
     simp only [Pattern.Builder, MatchProg.build, CreateProg.build, bind, pure,
       MatchProg.value, MatchProg.type, MatchProg.root, MatchProg.operation, MatchProg.matchNative,
-      MatchProg.inspectOperation,
-      CreateProg.type, CreateProg.operation, CreateProg.property, CreateProg.applyNative,
+      MatchProg.inspectOperation, MatchProg.staticInfo,
+      CreateProg.type, CreateProg.operation, CreateProg.operationWithInfo, CreateProg.property,
+      CreateProg.applyNative,
       MetadataTuple.fresh,
       IsMetadataTuple.shape_unit, IsMetadataTuple.shape_type, IsMetadataTuple.shape_property,
       IsMetadataTuple.shape_type_cons, IsMetadataTuple.shape_property_cons,
+      IsMetadataTuple.shape_staticInfo, IsMetadataTuple.shape_staticInfo_cons,
       MetadataTuple.Shape.fresh, MetadataTuple.Atom.fresh,
       /- Simplify the resulting expressions with standard simplifications -/
       Nat.zero_add, Nat.reduceAdd, List.size_toArray, List.length_cons, List.length_nil,
@@ -766,8 +813,9 @@ macro "simpPuddleSemantics" : tactic =>
     SemanticAssignment.getValues, SemanticAssignment.getTypes,
     SemanticAssignment.getValueTypes, SemanticAssignment.getValueType,
     SemanticAssignment.getValue, SemanticAssignment.getType,
-    SemanticAssignment.getProperty,
+    SemanticAssignment.getProperty, SemanticAssignment.getStaticInfo,
     SemanticAssignment.bindProperty, SemanticAssignment.bindType,
+    SemanticAssignment.bindStaticInfo,
     SemanticAssignment.bindValue, SemanticAssignment.bind,
     SemanticAssignment.ForallValues, SemanticAssignment.ExistsValues,
     MetadataTuple.resolveSemantic, MetadataTuple.Shape.resolveSemantic,
@@ -780,6 +828,7 @@ macro "simpPuddleSemantics" : tactic =>
     /- Native metadata tuples -/
     IsMetadataTuple.shape_unit, IsMetadataTuple.shape_type, IsMetadataTuple.shape_property,
     IsMetadataTuple.shape_type_cons, IsMetadataTuple.shape_property_cons,
+    IsMetadataTuple.shape_staticInfo, IsMetadataTuple.shape_staticInfo_cons,
     /- Concrete lists, arrays, options -/
     List.filter_cons_of_pos, List.filter_cons_of_neg, List.filter_nil, Function.comp_apply,
     List.reverse_nil, List.nil_append, List.cons_append, List.append_nil,

@@ -1,6 +1,7 @@
 import Veir.PatternRewriter.Puddle.Builders
 import Veir.PatternRewriter.Puddle.Execution
 import Veir.PatternRewriter.Puddle.Validity
+import Veir.PatternRewriter.Puddle.CTreeValidity
 import Veir.Input
 import Veir.Printer
 
@@ -351,3 +352,179 @@ info: "builtin.module"() ({
 -/
 #guard_msgs in
 #eval! rewriteAndPrint mulTwoProgram nativeApply
+
+/- ## Test matching on static information -/
+
+example : SupportedOpCode (.linalg .generic : OpCode) := by
+  simp [SupportedOpCode, get_effects, is_terminator]
+
+/--
+Replace the result of a `linalg.generic` with its input when its body yields the block argument
+`yielded` and nothing else. This only tests matching on static information: it does not check the
+indexing maps, so it is not sound in general.
+-/
+private def genericYields (yielded : Nat) : Pattern OpCode :=
+  Pattern.Builder
+    (do
+      let ty ← MatchProg.type (Attr := TypeAttr)
+      let input ← MatchProg.value ty
+      let output ← MatchProg.value ty
+      let root ← MatchProg.root (.linalg .generic) #[input, output] #[ty]
+      let info ← MatchProg.staticInfo root.op
+      MatchProg.matchNative info (fun info => info.bodyProjection? == some #[yielded])
+      return input)
+    pure
+    (fun input => input)
+
+example : (genericYields 0).StructurallyWellFormed := by native_decide
+
+example : (genericYields 0).matcher.ConstrainsRoot := by cbv
+
+/-- The static information of an unbound operation is not well formed. -/
+example : ¬ (Pattern.Builder
+    (do
+      let ty ← MatchProg.type (Attr := TypeAttr)
+      let input ← MatchProg.value ty
+      let _ ← MatchProg.staticInfo ⟨42⟩
+      let _ ← MatchProg.root (.linalg .generic) #[input] #[ty]
+      return input)
+    pure (fun input => input)).StructurallyWellFormed := by native_decide
+
+private def genericProgram := r#""builtin.module"() ({
+  "func.func"() <{function_type = (tensor<4x4xf32>, tensor<4x4xf32>) -> tensor<4x4xf32>, sym_name = "f"}> ({
+  ^bb0(%arg0: tensor<4x4xf32>, %arg1: tensor<4x4xf32>):
+    %0 = "linalg.generic"(%arg0, %arg1) <{indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = [#linalg.iterator_type<parallel>, #linalg.iterator_type<parallel>], operandSegmentSizes = array<i32: 1, 1>}> ({
+    ^bb0(%arg2: f32, %arg3: f32):
+      "linalg.yield"(%arg2) : (f32) -> ()
+    }) : (tensor<4x4xf32>, tensor<4x4xf32>) -> tensor<4x4xf32>
+    "func.return"(%0) : (tensor<4x4xf32>) -> ()
+  }) : () -> ()
+}) : () -> ()"#
+
+/-- The first operation in the first block of the first region of `op`. -/
+private def firstNestedOp (ctx : IRContext OpCode) (op : OperationPtr) : Option OperationPtr := do
+  let block ← (op.getRegion! ctx 0).getFirstBlock! ctx
+  block.getFirstOp! ctx
+
+/-- Run the matcher of `rule` on the first operation of the first function in `source`. -/
+private def matchesInFunction (source : String) (rule : Pattern OpCode) : Option Bool := do
+  let program ← parseBinaryProgram source
+  let func ← firstNestedOp program.ctx.raw program.moduleOp
+  let generic ← firstNestedOp program.ctx.raw func
+  return (rule.matcher.run program.ctx.raw generic).isSome
+
+/- The body yields the first block argument, so only `genericYields 0` matches. -/
+#guard matchesInFunction genericProgram (genericYields 0) == some true
+#guard matchesInFunction genericProgram (genericYields 1) == some false
+
+/-- Apply `rule` to `source` with `Pattern.compileKeepOp`, which keeps the root in place. -/
+private def rewriteKeepOpAndPrint (source : String) (rule : Pattern OpCode) : IO Unit := do
+  let some program := parseBinaryProgram source | IO.println "parse failed"
+  let pattern := Pattern.compileKeepOp rule
+  let some ctx := RewritePattern.applyInContext pattern.run program.ctx program.moduleOp
+    | IO.println "rewrite failed"
+  Printer.printModule ctx.raw program.moduleOp
+
+/- The root has a region, so it is kept without uses rather than erased. -/
+/--
+info: "builtin.module"() ({
+  ^4():
+    func.func @f(%arg6_0: tensor<4x4xf32>, %arg6_1: tensor<4x4xf32>) -> tensor<4x4xf32> {
+      %10 = "linalg.generic"(%arg6_0, %arg6_1) <{"indexing_maps" = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], "iterator_types" = [#linalg.iterator_type<parallel>, #linalg.iterator_type<parallel>], "operandSegmentSizes" = array<i32: 1, 1>}> ({
+        ^8(%arg8_0 : f32, %arg8_1 : f32):
+          "linalg.yield"(%arg8_0) : (f32) -> ()
+      }) : (tensor<4x4xf32>, tensor<4x4xf32>) -> tensor<4x4xf32>
+      "func.return"(%arg6_0) : (tensor<4x4xf32>) -> ()
+    }
+}) : () -> ()
+-/
+#guard_msgs in
+#eval! rewriteKeepOpAndPrint genericProgram (genericYields 0)
+
+/- ## Test creating an operation with static information -/
+
+/--
+Swap the operands of a `linalg.generic` whose body yields its first block argument, creating a
+`linalg.generic` whose body yields its second one. This only tests creation with static
+information: it is not sound in general.
+-/
+private def swapGenericOperands : Pattern OpCode :=
+  Pattern.Builder
+    (do
+      let ty ← MatchProg.type (Attr := TypeAttr)
+      let input ← MatchProg.value ty
+      let output ← MatchProg.value ty
+      let root ← MatchProg.root (.linalg .generic) #[input, output] #[ty]
+      let info ← MatchProg.staticInfo root.op
+      MatchProg.matchNative info (fun info => info.bodyProjection? == some #[0])
+      return (input, output, ty, info, root.properties))
+    (fun (input, output, ty, info, props) => do
+      let info' ← CreateProg.applyNative (Outputs := Handle OpCode .staticInfo) info
+        (fun info => some { info with bodyProgram? := some (.projection #[1]) })
+      CreateProg.operationWithInfo (.linalg .generic) #[output, input] #[ty] info' (.inr props))
+    (fun op => op.res)
+
+example : swapGenericOperands.StructurallyWellFormed := by native_decide
+
+/- The created `linalg.generic` gets a body built from the body program. -/
+/--
+info: "builtin.module"() ({
+  ^4():
+    func.func @f(%arg6_0: tensor<4x4xf32>, %arg6_1: tensor<4x4xf32>) -> tensor<4x4xf32> {
+      %17 = "linalg.generic"(%arg6_1, %arg6_0) <{"indexing_maps" = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], "iterator_types" = [#linalg.iterator_type<parallel>, #linalg.iterator_type<parallel>], "operandSegmentSizes" = array<i32: 1, 1>}> ({
+        ^15(%arg15_0 : f32, %arg15_1 : f32):
+          "linalg.yield"(%arg15_1) : (f32) -> ()
+      }) : (tensor<4x4xf32>, tensor<4x4xf32>) -> tensor<4x4xf32>
+      %10 = "linalg.generic"(%arg6_0, %arg6_1) <{"indexing_maps" = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>], "iterator_types" = [#linalg.iterator_type<parallel>, #linalg.iterator_type<parallel>], "operandSegmentSizes" = array<i32: 1, 1>}> ({
+        ^8(%arg8_0 : f32, %arg8_1 : f32):
+          "linalg.yield"(%arg8_0) : (f32) -> ()
+      }) : (tensor<4x4xf32>, tensor<4x4xf32>) -> tensor<4x4xf32>
+      "func.return"(%17) : (tensor<4x4xf32>) -> ()
+    }
+}) : () -> ()
+-/
+#guard_msgs in
+#eval! rewriteKeepOpAndPrint genericProgram swapGenericOperands
+
+/--
+Like `swapGenericOperands`, but with static information whose operand types are not those of the
+created operation: creation checks the static information of the created operation, so the
+rewrite fails.
+-/
+private def swapGenericOperandsWrongInfo : Pattern OpCode :=
+  Pattern.Builder
+    (do
+      let ty ← MatchProg.type (Attr := TypeAttr)
+      let input ← MatchProg.value ty
+      let output ← MatchProg.value ty
+      let root ← MatchProg.root (.linalg .generic) #[input, output] #[ty]
+      let info ← MatchProg.staticInfo root.op
+      MatchProg.matchNative info (fun info => info.bodyProjection? == some #[0])
+      return (input, output, ty, info, root.properties))
+    (fun (input, output, ty, info, props) => do
+      let info' ← CreateProg.applyNative (Outputs := Handle OpCode .staticInfo) info
+        (fun info => some { info with
+          operandTypes := info.operandTypes.push info.operandTypes[0]!
+          bodyProgram? := some (.projection #[1]) })
+      CreateProg.operationWithInfo (.linalg .generic) #[output, input] #[ty] info' (.inr props))
+    (fun op => op.res)
+
+/--
+info: rewrite failed
+-/
+#guard_msgs in
+#eval! rewriteKeepOpAndPrint genericProgram swapGenericOperandsWrongInfo
+
+/- Neither validity justifies creating an operation from static information yet: the
+Interp-based semantics of such a creation is `False`, and its CTree semantics is `fail`. -/
+example (opCode : OpCode) operands resultTypes properties info op results
+    (assignment : SemanticAssignment) (k : SemanticAssignment → Prop) :
+    CreateDecl.semantics (.operationWithInfo opCode operands resultTypes properties info op results)
+      assignment k ↔ False := Iff.rfl
+
+example (opCode : OpCode) operands resultTypes properties info op results
+    (assignment : SemanticAssignment) (memory : MemoryState)
+    (next : SemanticAssignment → MemoryState → FunctionTree Unit) :
+    Puddle.CTree.CreateDecl.semantics
+      (.operationWithInfo opCode operands resultTypes properties info op results)
+      assignment memory next = fail := rfl
