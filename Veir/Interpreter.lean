@@ -19,3 +19,5 @@ public import Veir.Dialects.Linalg.PackLemmas
 public import Veir.Dialects.Linalg.Bridge
 public import Veir.Interpreter.BodyProgram
 public import Veir.Dialects.Linalg.BodyProgramLemmas
+public import Veir.Interpreter.BodyProgramRename
+public import Veir.Dialects.Linalg.DropOperand
