@@ -8,6 +8,7 @@ public import Veir.PatternRewriter.Puddle.CTreeSemantics
 public import Veir.PatternRewriter.Puddle.CTreeValidityTactics
 public import Veir.Dialects.Linalg.InterpreterLemmas
 public import Veir.Passes.LinalgPackPuddle
+public import Veir.Passes.LinalgDeadInputPuddle
 meta import Veir.PatternRewriter.Puddle.Validity
 import all Veir.PatternRewriter.Puddle.Validity
 import all Veir.PatternRewriter.Puddle.CTreeValidity
@@ -21,7 +22,8 @@ import all Veir.Dialects.Linalg.OpInfo
   The pass `linalg-puddle` applies the verified `linalg` rewrites written in Puddle, greedily:
 
   * the folds of `linalg.pack` and `linalg.unpack` (`Veir/Passes/LinalgPackPuddle.lean`);
-  * the erasure of identity `linalg.generic`s (this file).
+  * the erasure of identity `linalg.generic`s (this file);
+  * the removal of a dead input of a `linalg.generic` (`Veir/Passes/LinalgDeadInputPuddle.lean`).
 
   The patterns match the region of a `linalg.generic` through its static information
   (`MatchProg.staticInfo`), a Puddle-side summary of the body (`OpStaticInfo.bodyProjection?`).
@@ -288,11 +290,15 @@ private def eraseIdentityGenericNCompiled : Array (CompiledPattern OpCode) :=
     eraseIdentityGenericN 2 #[1], eraseIdentityGenericN 1 #[2, 1], eraseIdentityGenericN 1 #[0, 0],
     eraseIdentityGenericN 1 #[1, 2]].map (·.compileKeepOp)
 
+/-- The verified instances of `removeDeadInput21`, see `removeDeadInput21_valid`. -/
+private def removeDeadInputCompiled : Array (CompiledPattern OpCode) :=
+  #[removeDeadInput21 0, removeDeadInput21 1].map (·.compileKeepOp)
+
 def LinalgPuddlePass.impl (_ : PassOptions) (ctx : WfIRContext OpCode)
     (op : OperationPtr) (_ : op.InBounds ctx.raw) :
     ExceptT String IO (WfIRContext OpCode) := do
   let pattern := RewritePattern.GreedyRewritePattern (eraseIdentityGenericNCompiled.map (·.run) ++
-    foldPackUnpackCompiled.map (·.run))
+    removeDeadInputCompiled.map (·.run) ++ foldPackUnpackCompiled.map (·.run))
   let some ctx := RewritePattern.applyInContext pattern ctx op
     | throw "Error while applying linalg Puddle patterns"
   return ctx
@@ -301,7 +307,8 @@ def LinalgPuddlePass.impl (_ : PassOptions) (ctx : WfIRContext OpCode)
 public def LinalgPuddlePass : Pass OpCode :=
   { name := "linalg-puddle"
     description := "Apply linalg rewrites written in Puddle: replace the result of an \
-      identity linalg.generic by the operands its body yields, fold linalg.unpack of \
+      identity linalg.generic by the operands its body yields, remove a dead input of a \
+      linalg.generic whose body yields block arguments, fold linalg.unpack of \
       linalg.pack and linalg.pack of linalg.unpack, and bypass the destination of a \
       linalg.unpack."
     run := LinalgPuddlePass.impl }
