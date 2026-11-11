@@ -98,23 +98,30 @@ def LinalgGenericProperties.toAttrDict (props : LinalgGenericProperties) :
   return dict
 
 /--
+  The size of loop `i` of a `linalg.generic` and the operand it is taken from, given the
+  indexing map and static shape of every operand: the first operand dimension, in operand
+  order and then in dimension order, that is indexed by the plain dimension `d<i>`.
+-/
+@[expose]
+def LinalgGenericProperties.loopSource? (operands : Array (AffineMapAttr × Array Nat))
+    (i : Nat) : Option (Nat × Nat) :=
+  operands.zipIdx.findSome? fun ((map, shape), k) =>
+    (map.results.zip shape).findSome? fun
+      | (.dim j, size) => if j.val = i then some (size, k) else none
+      | (.const _, _) => none
+
+/--
   The size of every loop of a `linalg.generic` and the operand it is taken from, given
   the static shapes of its operands in operand order, with `#[]` for a scalar operand.
 
   The size of a loop is the first operand dimension it indexes as a plain dimension
-  `d<i>`, and it is `none` if no indexing map contains `d<i>`.
+  `d<i>` (see `loopSource?`), and it is `none` if no indexing map contains `d<i>`.
 -/
+@[expose]
 def LinalgGenericProperties.loopSizes (props : LinalgGenericProperties)
-    (operandShapes : Array (Array Nat)) : Array (Option (Nat × Nat)) := Id.run do
-  let operands := props.indexingMaps.zip operandShapes
-  let mut bounds : Array (Option (Nat × Nat)) := .replicate props.iteratorTypes.size none
-  for h : k in [0:operands.size] do
-    let (map, shape) := operands[k]
-    for (result, size) in map.results.zip shape do
-      if let .dim i := result then
-        if bounds[i.val]? = some none then
-          bounds := bounds.set! i.val (some (size, k))
-  return bounds
+    (operandShapes : Array (Array Nat)) : Array (Option (Nat × Nat)) :=
+  (Array.range props.iteratorTypes.size).map
+    (loopSource? (props.indexingMaps.zip operandShapes))
 
 /--
   The size of every loop of a `linalg.generic`, given the static shapes of its
@@ -123,6 +130,7 @@ def LinalgGenericProperties.loopSizes (props : LinalgGenericProperties)
   The verifier rejects the latter, so a verified operation has loop bounds, and a
   rewrite and its proof can both use this function.
 -/
+@[expose]
 def LinalgGenericProperties.loopBounds (props : LinalgGenericProperties)
     (operandShapes : Array (Array Nat)) : Option (List Nat) :=
   (props.loopSizes operandShapes).toList.mapM (·.map (·.1))

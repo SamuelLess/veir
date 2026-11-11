@@ -54,6 +54,45 @@ theorem mem_indices {shape idx : List Nat} : idx ∈ indices shape ↔ InBounds 
   | nil => cases idx <;> simp [indices, InBounds]
   | cons d ds ih => cases idx <;> simp [indices, InBounds, ← ih]
 
+/--
+  The number of elements of a tensor of shape `shape`: the product of its dimensions,
+  so `1` for a rank-0 tensor and `0` when any dimension is `0`.
+-/
+@[expose]
+def numElems : List Nat → Nat
+  | [] => 1
+  | d :: ds => d * numElems ds
+
+/--
+  The position of the index `idx` in the row-major order of the indices within `shape`
+  (see `indices`), meaningful if `idx` is within `shape`.
+-/
+@[expose]
+def linearIndex : List Nat → List Nat → Nat
+  | _ :: ds, i :: is => i * numElems ds + linearIndex ds is
+  | _, _ => 0
+
+/-- The row-major indices within `shape` are numbered `0, 1, …` by `linearIndex`. -/
+theorem map_linearIndex_indices (shape : List Nat) :
+    (indices shape).map (linearIndex shape) = List.range (numElems shape) := by
+  induction shape with
+  | nil => simp [indices, linearIndex, numElems]
+  | cons d ds ih =>
+    have key : ∀ n, ((List.range n).flatMap fun i =>
+        (indices ds).map fun x => i * numElems ds + linearIndex ds x) =
+        List.range (n * numElems ds) := by
+      intro n
+      induction n with
+      | zero => simp
+      | succ n ihn =>
+        rw [List.range_succ, List.flatMap_append, ihn, Nat.succ_mul, List.range_add]
+        simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil]
+        congr 1
+        rw [← ih, List.map_map]
+        rfl
+    simp only [indices, List.map_flatMap, List.map_map, numElems]
+    exact key d
+
 /-! ## Operations -/
 
 /-- Replace the element of `t` at `idx` by `v`. -/
