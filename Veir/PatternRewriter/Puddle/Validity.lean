@@ -474,6 +474,23 @@ def SemanticAssignment.getProperty (assignment : SemanticAssignment)
     else none
   | _ => none
 
+/--
+Binds a matched operation handle to the static information with which it is interpreted (used by
+the CTree semantics, `Puddle.CTree.MatchDecl.Models`).
+-/
+@[expose]
+def SemanticAssignment.bindOp (assignment : SemanticAssignment)
+    (handle : Handle OpCode .op) (info : OpStaticInfo) : SemanticAssignment :=
+  assignment.bind handle.id (.staticInfo info)
+
+/-- Get the static information with which a matched operation handle is interpreted. -/
+@[expose]
+def SemanticAssignment.getOp (assignment : SemanticAssignment)
+    (handle : Handle OpCode .op) : Option OpStaticInfo :=
+  match assignment handle.id with
+  | some (.staticInfo info) => some info
+  | _ => none
+
 /-- Get the binding of a static information handle. -/
 @[expose]
 def SemanticAssignment.getStaticInfo (assignment : SemanticAssignment)

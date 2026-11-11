@@ -143,4 +143,38 @@ instance : HasStaticInfo OpCode where
   staticInfo ctx op := op.staticInfo! ctx
   createOp := OpStaticInfo.createOp
 
+/-!
+  ## Region semantics
+
+  Puddle interprets an operation that runs its regions (`linalg.generic`) by handling its region
+  calls (`OpRegionE`) with a summary of its body (see `Puddle.CTree.opSemantics`).
+-/
+
+/--
+The handler of the region calls of an operation with the static information `info`: if its body
+yields its block arguments `ks`, a call of its first region returns them
+(`OpRegionE.projectionHandler ks`). Any other call is an error, e.g. every call of an operation
+without regions, as for the real interpreter.
+-/
+@[expose]
+def OpStaticInfo.regionHandler (info : OpStaticInfo) :
+    (call : OpRegionEIn) → FunctionTree (OpRegionE call) :=
+  match info.bodyProjection? with
+  | some ks => OpRegionE.projectionHandler ks
+  | none => fun _ => fail
+
+/-- Opcodes whose interpretation runs their own regions. -/
+@[expose]
+def OpCode.runsRegions : OpCode → Bool
+  | .linalg .generic => true
+  | _ => false
+
+/--
+Puddle can interpret the operation `opCode` with the static information `info`: it does not run
+its regions, or its body is summarized as yielding its block arguments.
+-/
+@[expose]
+def OpStaticInfo.interprets (info : OpStaticInfo) (opCode : OpCode) : Bool :=
+  !opCode.runsRegions || info.bodyProjection?.isSome
+
 end Veir

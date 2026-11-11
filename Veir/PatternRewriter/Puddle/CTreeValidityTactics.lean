@@ -67,7 +67,7 @@ elab "simpPuddleValid" : tactic => withMainContext do
       /- Eliminate empty-list quantifiers before unfolding opcode metadata. -/
       simp only [Pattern.Supported, List.forall_mem_cons, List.not_mem_nil,
         false_implies, implies_true]
-      simp [get_effects, is_terminator]
+      simp [get_effects, is_terminator, OpCode.runsRegions]
     · cbv
     · open scoped Veir.Puddle.PuddleCbv in cbv
     /- Normalize semantic plumbing while keeping operation denotations opaque. -/
@@ -79,6 +79,8 @@ elab "simpPuddleValid" : tactic => withMainContext do
       SemanticAssignment.getValueTypes, SemanticAssignment.getValueType,
       SemanticAssignment.getValue, SemanticAssignment.getType, SemanticAssignment.getProperty,
       SemanticAssignment.getStaticInfo, SemanticAssignment.bindStaticInfo,
+      SemanticAssignment.getOp, SemanticAssignment.bindOp,
+      createdSemantics, OpStaticInfo.interprets, OpCode.runsRegions, Bool.true_or, Bool.false_or,
       SemanticAssignment.bindValues, SemanticAssignment.bindValue, SemanticAssignment.bindType,
       SemanticAssignment.bindProperty, SemanticAssignment.bind, SemanticAssignment.empty,
       SemanticAssignment.ForallValues, SemanticAssignment.ExistsValues,

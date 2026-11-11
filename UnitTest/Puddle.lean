@@ -1,7 +1,6 @@
 import Veir.PatternRewriter.Puddle.Builders
 import Veir.PatternRewriter.Puddle.Execution
 import Veir.PatternRewriter.Puddle.Validity
-import Veir.PatternRewriter.Puddle.CTreeValidity
 import Veir.Input
 import Veir.Printer
 
@@ -515,16 +514,9 @@ info: rewrite failed
 #guard_msgs in
 #eval! rewriteKeepOpAndPrint genericProgram swapGenericOperandsWrongInfo
 
-/- Neither validity justifies creating an operation from static information yet: the
-Interp-based semantics of such a creation is `False`, and its CTree semantics is `fail`. -/
+/- The Interp-based validity does not interpret operations with static information, so it cannot
+justify creating an operation from it: its semantics is `False`. -/
 example (opCode : OpCode) operands resultTypes properties info op results
     (assignment : SemanticAssignment) (k : SemanticAssignment → Prop) :
     CreateDecl.semantics (.operationWithInfo opCode operands resultTypes properties info op results)
       assignment k ↔ False := Iff.rfl
-
-example (opCode : OpCode) operands resultTypes properties info op results
-    (assignment : SemanticAssignment) (memory : MemoryState)
-    (next : SemanticAssignment → MemoryState → FunctionTree Unit) :
-    Puddle.CTree.CreateDecl.semantics
-      (.operationWithInfo opCode operands resultTypes properties info op results)
-      assignment memory next = fail := rfl
