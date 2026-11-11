@@ -11,3 +11,4 @@ public import Veir.Interpreter.CTreeRunner
 public import Veir.Dialects.Linalg.ModelLemmas
 public import Veir.Interpreter.OpRegions
 public import Veir.Interpreter.CTreeLemmas
+public import Veir.Interpreter.CTreeMorphism
