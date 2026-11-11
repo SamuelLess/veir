@@ -3,8 +3,9 @@ import Veir.Input
 
 /-!
   Tests for the pure model of `linalg.generic` with a projection body
-  (`Linalg.interpretGeneric`), and for the summary `OperationPtr.bodyProjection?` that
-  connects it to the CTree semantics.
+  (`Linalg.interpretGeneric`) and with a body program (`Linalg.interpretGenericProgram`), and for
+  the summaries `OperationPtr.bodyProjection?` and `OperationPtr.bodyProgram?` that connect them
+  to the CTree semantics.
 -/
 
 open Veir
@@ -124,4 +125,142 @@ private def transposeProps : LinalgGenericProperties := {
 #guard
   match interpretOp' (.linalg .generic) default #[] #[] #[] MemoryState.empty with
   | .fail _ => true
+  | _ => false
+
+/-!
+  ## Body programs
+
+  The region runner of the interpreter is proved to agree with the summary of a projection body
+  only. For a body with operations, these tests pin the program that `OperationPtr.bodyProgram?`
+  extracts and the results of its pure model.
+-/
+
+/-- As `genericTemplate`, with an operation `OUTER` before the `linalg.generic`. -/
+private def genericProgramAfter (outer type body : String) : String :=
+  ((genericProgram type type "affine_map<(d0, d1) -> (d0, d1)>" body).replace
+    "    %0 = \"linalg.generic\"" (s!"    {outer}\n    %0 = \"linalg.generic\""))
+
+/--
+  The body program of a `linalg.generic` `op`, as Puddle summarizes it: the projection that
+  `OperationPtr.bodyProjection?` finds, or else the program that `OperationPtr.bodyProgram?`
+  extracts, unless that program is a projection.
+-/
+private def bodyProgramOf (op : OperationPtr) (ctx : IRContext OpCode) : Option BodyProgram :=
+  if op.getOpType! ctx = OpCode.linalg .generic then
+    match op.bodyProjection? ctx with
+    | some ks => some (.projection ks)
+    | none => (op.bodyProgram? ctx).filter (·.projection?.isNone)
+  else none
+
+/--
+  Parse `source`, and interpret its last `linalg.generic` of the first function (among its
+  first three operations) with the pure model, for the summary `bodyProgramOf` of its region.
+-/
+private def interpretGenericProgram (source : String) (operands : Array RuntimeValue) :
+    Option (Option BodyProgram × Interp (Array RuntimeValue)) := do
+  let (ctx, moduleOp, _) ← (parseSourceString source.toUTF8).toOption
+  let func ← (moduleOp.getRegion! ctx.raw 0).getFirstBlock! ctx.raw >>= (·.getFirstOp! ctx.raw)
+  let first ← (func.getRegion! ctx.raw 0).getFirstBlock! ctx.raw >>= (·.getFirstOp! ctx.raw)
+  let op ← [some first, first.getNextOp! ctx.raw,
+    first.getNextOp! ctx.raw >>= (·.getNextOp! ctx.raw)].filterMap id |>.find?
+      (fun op => op.getOpType! ctx.raw = OpCode.linalg .generic)
+  let p? := bodyProgramOf op ctx.raw
+  let result := match p? with
+    | some p => Linalg.interpretGenericProgram (op.getProperties! ctx.raw (OpCode.linalg .generic))
+        (op.getResultTypes! ctx.raw) (op.getOperandTypes! ctx.raw) p operands
+    | none => .fail none
+  return (p?, result)
+
+private def i32Type : TypeAttr := TypeAttr.of IntegerType (IntegerType.signless 32)
+
+private def idMap : String := "affine_map<(d0, d1) -> (d0, d1)>"
+
+-- A projection body is the program of the projection.
+#guard
+  match interpretGenericProgram
+      (genericProgram "tensor<2x2xi32>" "tensor<2x2xi32>" idMap (yieldOf "%arg2"))
+      #[tensorVal #[2, 2] [1, 2, 3, 4], tensorVal #[2, 2] [0, 0, 0, 0]] with
+  | some (some p, .ok results) =>
+    p = BodyProgram.projection #[0] && results = #[tensorVal #[2, 2] [1, 2, 3, 4]]
+  | _ => false
+
+-- A body that adds its block arguments computes the elementwise sum.
+#guard
+  match interpretGenericProgram
+      (genericProgram "tensor<2x2xi32>" "tensor<2x2xi32>" idMap
+        ("%4 = \"arith.addi\"(%arg2, %arg3) : (i32, i32) -> i32\n      " ++ yieldOf "%4"))
+      #[tensorVal #[2, 2] [1, 2, 3, 4], tensorVal #[2, 2] [5, 6, 7, 8]] with
+  | some (some p, .ok results) =>
+    p.ops.size = 1 && p.ops[0]!.kind.1 = .arith .addi &&
+      p.ops[0]!.operands = #[.arg 0, .arg 1] && p.yields = #[.res 0 0] &&
+      results = #[tensorVal #[2, 2] [6, 8, 10, 12]]
+  | _ => false
+
+-- Operations of the body use earlier results: `(a + b) * a`.
+#guard
+  match interpretGenericProgram
+      (genericProgram "tensor<2x2xi32>" "tensor<2x2xi32>" idMap
+        ("%4 = \"arith.addi\"(%arg2, %arg3) : (i32, i32) -> i32\n      " ++
+         "%5 = \"arith.muli\"(%4, %arg2) : (i32, i32) -> i32\n      " ++ yieldOf "%5"))
+      #[tensorVal #[2, 2] [1, 2, 3, 4], tensorVal #[2, 2] [5, 6, 7, 8]] with
+  | some (some p, .ok results) =>
+    p.ops.size = 2 && p.ops[1]!.operands = #[.res 0 0, .arg 0] && p.yields = #[.res 1 0] &&
+      results = #[tensorVal #[2, 2] [6, 16, 30, 48]]
+  | _ => false
+
+-- A constant in the body.
+#guard
+  match interpretGenericProgram
+      (genericProgram "tensor<2x2xi32>" "tensor<2x2xi32>" idMap
+        ("%4 = \"arith.constant\"() <{value = 10 : i32}> : () -> i32\n      " ++
+         "%5 = \"arith.addi\"(%arg2, %4) : (i32, i32) -> i32\n      " ++ yieldOf "%5"))
+      #[tensorVal #[2, 2] [1, 2, 3, 4], tensorVal #[2, 2] [0, 0, 0, 0]] with
+  | some (some p, .ok results) =>
+    p.ops.size = 2 && results = #[tensorVal #[2, 2] [11, 12, 13, 14]]
+  | _ => false
+
+-- A constant defined outside of the body is rematerialized at the start of the program.
+#guard
+  match interpretGenericProgram
+      (genericProgramAfter "%c = \"arith.constant\"() <{value = 10 : i32}> : () -> i32"
+        "tensor<2x2xi32>"
+        ("%5 = \"arith.addi\"(%arg2, %c) : (i32, i32) -> i32\n      " ++ yieldOf "%5"))
+      #[tensorVal #[2, 2] [1, 2, 3, 4], tensorVal #[2, 2] [0, 0, 0, 0]] with
+  | some (some p, .ok results) =>
+    p.ops.size = 2 && p.ops[0]!.kind.1 = .arith .constant && p.ops[0]!.operands = #[] &&
+      p.ops[1]!.operands = #[.arg 0, .res 0 0] && results = #[tensorVal #[2, 2] [11, 12, 13, 14]]
+  | _ => false
+
+-- A body that only yields a constant defined outside is a program, not a projection.
+#guard
+  match interpretGenericProgram
+      (genericProgramAfter "%c = \"arith.constant\"() <{value = 7 : i32}> : () -> i32"
+        "tensor<2x2xi32>" (yieldOf "%c"))
+      #[tensorVal #[2, 2] [1, 2, 3, 4], tensorVal #[2, 2] [0, 0, 0, 0]] with
+  | some (some p, .ok results) =>
+    p.projection? = none && p.yields = #[.res 0 0] && results = #[tensorVal #[2, 2] [7, 7, 7, 7]]
+  | _ => false
+
+-- A body that uses any other value defined outside (here the result of an operation with
+-- operands) is not summarized.
+#guard
+  match interpretGenericProgram
+      (genericProgramAfter
+        ("%k = \"arith.constant\"() <{value = 10 : i32}> : () -> i32\n    " ++
+         "%c = \"arith.addi\"(%k, %k) : (i32, i32) -> i32")
+        "tensor<2x2xi32>"
+        ("%5 = \"arith.addi\"(%arg2, %c) : (i32, i32) -> i32\n      " ++ yieldOf "%5"))
+      #[tensorVal #[2, 2] [1, 2, 3, 4], tensorVal #[2, 2] [0, 0, 0, 0]] with
+  | some (none, _) => true
+  | _ => false
+
+-- The model of a program whose operation has UB at a point has UB: a division by zero.
+#guard
+  match Linalg.interpretGenericProgram
+      { transposeProps with indexingMaps := #[⟨2, #[.dim 0, .dim 1]⟩, ⟨2, #[.dim 0, .dim 1]⟩] }
+      #[ty #[1, 2]] #[ty #[1, 2], ty #[1, 2]]
+      { ops := #[⟨⟨.arith .divsi, default⟩, #[i32Type], #[.arg 0, .arg 1]⟩],
+        yields := #[.res 0 0] }
+      #[tensorVal #[1, 2] [4, 6], tensorVal #[1, 2] [2, 0]] with
+  | .ub _ => true
   | _ => false
