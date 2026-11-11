@@ -191,6 +191,13 @@ theorem Equiv.symm {t u : Tensor α} (h : t.Equiv u) : u.Equiv t :=
 theorem Equiv.trans {t u v : Tensor α} (h₁ : t.Equiv u) (h₂ : u.Equiv v) : t.Equiv v :=
   Rel.trans (r := Eq) (fun _ _ _ => Eq.trans) h₁ h₂
 
+/-- Equivalent tensors have the same elements in row-major order. -/
+theorem Equiv.toList_eq {t u : Tensor α} (h : t.Equiv u) : t.toList = u.toList := by
+  simp only [toList, ← h.1]
+  apply List.map_congr_left
+  intro idx hidx
+  exact h.2 idx (mem_indices.mp hidx)
+
 /-- There is one element per index within the shape in the row-major elements of a tensor. -/
 theorem length_toList (t : Tensor α) : t.toList.length = numElems t.shape := by
   simp [toList, length_indices]

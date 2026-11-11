@@ -13,3 +13,5 @@ public import Veir.Interpreter.OpRegions
 public import Veir.Interpreter.CTreeLemmas
 public import Veir.Interpreter.CTreeMorphism
 public import Veir.Dialects.Linalg.InterpreterCTreeLemmas
+public import Veir.Dialects.Linalg.InterpreterLemmas
+public import Veir.Dialects.Linalg.RefinementLemmas
