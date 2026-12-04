@@ -145,6 +145,21 @@ theorem linearIndex_lt {shape idx : List Nat} (h : InBounds idx shape) :
   rw [← length_indices]
   exact (List.getElem?_eq_some_iff.mp this).1
 
+/-- Reading the elements `f idx` of a tensor, stored in row-major order, at an index. -/
+theorem getElem!_map_indices {α : Type} [Inhabited α] {shape idx : List Nat} (f : List Nat → α)
+    (h : InBounds idx shape) :
+    ((indices shape).map f).toArray[linearIndex shape idx]! = f idx := by
+  have := getElem?_indices_linearIndex h
+  simp [getElem!_def, this]
+
+/-- Reading every element of a row-major array in the order of `indices` gives the array. -/
+theorem map_getElem!_linearIndex {α : Type} [Inhabited α] {shape : List Nat} {elems : Array α}
+    (h : elems.size = numElems shape) :
+    ((indices shape).map fun idx => elems[linearIndex shape idx]!).toArray = elems := by
+  have := toList_ofArray h
+  simp only [toList, ofArray] at this
+  rw [this]
+
 /-! ## Relating tensors -/
 
 /--
