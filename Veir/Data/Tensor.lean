@@ -105,6 +105,46 @@ def set (t : Tensor α) (idx : List Nat) (v : α) : Tensor α :=
 def toList (t : Tensor α) : List α :=
   (indices t.shape).map t.get
 
+/--
+  The tensor of shape `shape` whose elements, in row-major order, are `elems`, which
+  should have `numElems shape` elements. Missing elements are `default`.
+-/
+@[expose]
+def ofArray [Inhabited α] (shape : List Nat) (elems : Array α) : Tensor α where
+  shape := shape
+  get idx := elems[linearIndex shape idx]!
+
+theorem toList_ofArray [Inhabited α] {shape : List Nat} {elems : Array α}
+    (h : elems.size = numElems shape) : (ofArray shape elems).toList = elems.toList := by
+  simp only [toList, ofArray]
+  rw [show (fun idx => elems[linearIndex shape idx]!) = (fun i => elems[i]!) ∘ linearIndex shape
+    from rfl, ← List.map_map, map_linearIndex_indices, ← h]
+  apply List.ext_getElem (by simp)
+  intro i h1 h2
+  simp at h1
+  simp [getElem!_pos, h1]
+
+/-- There is one index within `shape` per element. -/
+theorem length_indices (shape : List Nat) : (indices shape).length = numElems shape := by
+  simpa using congrArg List.length (map_linearIndex_indices shape)
+
+/-- The index `idx` within `shape` is at position `linearIndex shape idx` of `indices shape`. -/
+theorem getElem?_indices_linearIndex {shape idx : List Nat} (h : InBounds idx shape) :
+    (indices shape)[linearIndex shape idx]? = some idx := by
+  obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem (mem_indices.mpr h)
+  have hk' : k < numElems shape := by rw [← length_indices]; exact hk
+  have h1 : ((indices shape).map (linearIndex shape))[k]? = (List.range (numElems shape))[k]? := by
+    rw [map_linearIndex_indices]
+  simp only [List.getElem?_map, List.getElem?_eq_getElem hk, Option.map_some,
+    List.getElem?_range hk', Option.some.injEq] at h1
+  rw [h1, List.getElem?_eq_getElem hk]
+
+theorem linearIndex_lt {shape idx : List Nat} (h : InBounds idx shape) :
+    linearIndex shape idx < numElems shape := by
+  have := getElem?_indices_linearIndex h
+  rw [← length_indices]
+  exact (List.getElem?_eq_some_iff.mp this).1
+
 /-! ## Relating tensors -/
 
 /--
@@ -150,6 +190,33 @@ theorem Equiv.symm {t u : Tensor α} (h : t.Equiv u) : u.Equiv t :=
 
 theorem Equiv.trans {t u v : Tensor α} (h₁ : t.Equiv u) (h₂ : u.Equiv v) : t.Equiv v :=
   Rel.trans (r := Eq) (fun _ _ _ => Eq.trans) h₁ h₂
+
+/-- There is one element per index within the shape in the row-major elements of a tensor. -/
+theorem length_toList (t : Tensor α) : t.toList.length = numElems t.shape := by
+  simp [toList, length_indices]
+
+/--
+  Tensors of shape `shape` read from arrays whose elements are related by `r` pointwise are
+  related by `r`. Only the elements at the positions `0, …, numElems shape - 1` matter.
+-/
+theorem rel_ofArray [Inhabited α] [Inhabited β] {r : α → β → Prop} {shape : List Nat}
+    {xs : Array α} {ys : Array β} (h : ∀ i < numElems shape, r xs[i]! ys[i]!) :
+    (ofArray shape xs).Rel r (ofArray shape ys) :=
+  ⟨rfl, fun _ hidx => h _ (linearIndex_lt hidx)⟩
+
+/-- The row-major elements of tensors related by `r` are related by `r` pointwise. -/
+theorem Rel.toList {r : α → β → Prop} {t : Tensor α} {u : Tensor β} (h : t.Rel r u) :
+    t.toList.length = u.toList.length ∧
+      ∀ i (h₁ : i < t.toList.length) (h₂ : i < u.toList.length),
+        r t.toList[i] u.toList[i] := by
+  obtain ⟨hs, hr⟩ := h
+  refine ⟨by simp [length_toList, hs], fun i h₁ h₂ => ?_⟩
+  simp only [Tensor.toList] at h₁ h₂ ⊢
+  rw [List.getElem_map, List.getElem_map]
+  have hi := List.getElem_mem (l := indices t.shape) (by simpa using h₁)
+  have := hr _ (mem_indices.mp hi)
+  simp only [hs] at this ⊢
+  exact this
 
 /-- Writing outside the shape of a tensor gives an equivalent tensor. -/
 theorem set_equiv {t : Tensor α} (h : ¬InBounds idx t.shape) (v : α) :

@@ -3,6 +3,7 @@ module
 public import Veir.Interpreter.RuntimeValue.Basic
 public import Veir.GlobalOpInfo
 public import Veir.Data.Felt
+public import Veir.Data.Tensor
 
 public section
 
@@ -144,9 +145,57 @@ theorem Conforms.tensorType {runtimeValue tensorType} :
         exact ⟨rfl, hsize, fun i => hall _ (Array.getElem_mem i.isLt)⟩
     · next h => simp [h]
 
+/-- The number of elements of a tensor type is that of a tensor of the model with its shape. -/
+theorem _root_.Veir.TensorType.numElements_eq_numElems (type : TensorType) :
+    type.numElements = Data.Tensor.numElems type.shape.toList := by
+  have h : ∀ (shape : List Nat) (acc : Nat),
+      shape.foldl Nat.mul acc = acc * Data.Tensor.numElems shape := by
+    intro shape
+    induction shape with
+    | nil => simp [Data.Tensor.numElems]
+    | cons d ds ih =>
+      intro acc
+      simp only [List.foldl_cons, ih, Data.Tensor.numElems, Nat.mul_eq, Nat.mul_assoc]
+  rw [TensorType.numElements, ← Array.foldl_toList, h, Nat.one_mul]
+
+/-- A type attribute whose value is the tensor type `t` is `t`. -/
+theorem _root_.Veir.TypeAttr.eq_of_val_eq_tensorType {ty : TypeAttr} {t : TensorType}
+    (hty : ty.val = .tensorType t) : ty = TypeAttr.of TensorType t := by
+  obtain ⟨v, hv⟩ := ty
+  simp only at hty
+  subst hty
+  simp only [TypeAttr.of_def, Attribute.of_def, IsAttr.inject]
+  rfl
+
+/--
+  A value of a tensor type is the `tensor` value of the shape and the row-major elements of
+  a tensor of the model with the shape of the type, every element conforming to the element
+  type.
+-/
+theorem Conforms.tensorType_iff_tensor {v : RuntimeValue} {t : TensorType} :
+    Conforms v (.of TensorType t) ↔
+      ∃ T : Data.Tensor RuntimeValue, T.shape = t.shape.toList ∧
+        v = .tensor t.shape T.toList.toArray ∧
+        ∃ h : t.elementType.isType, ∀ x ∈ T.toList, Conforms x ⟨t.elementType, h⟩ := by
+  rw [Conforms.tensorType]
+  constructor
+  · rintro ⟨e, rfl, hsize, h, hall⟩
+    have hl := Data.Tensor.toList_ofArray (shape := t.shape.toList) (elems := e)
+      (by rw [hsize, TensorType.numElements_eq_numElems])
+    exact ⟨.ofArray t.shape.toList e, rfl, by simp [hl], h,
+      fun x hx => hall x (by simpa [hl] using hx)⟩
+  · rintro ⟨T, hshape, rfl, h, hall⟩
+    exact ⟨_, rfl, by simp [Data.Tensor.length_toList, hshape, TensorType.numElements_eq_numElems],
+      h, fun x hx => hall x (by simpa using hx)⟩
+
 @[expose]
 def ArrayConforms (source : Array RuntimeValue) (target : Array TypeAttr) : Prop :=
   source.size = target.size ∧ ∀ (i : Nat) (_ : i < source.size), source[i]!.Conforms target[i]!
+
+instance (source : Array RuntimeValue) (target : Array TypeAttr) :
+    Decidable (ArrayConforms source target) := by
+  unfold ArrayConforms
+  infer_instance
 
 theorem ArrayConforms.take_succ_eq {source : Array RuntimeValue} {target : Array TypeAttr} :
     source.size = target.size →

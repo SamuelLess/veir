@@ -333,6 +333,47 @@ theorem RuntimeValue.reg_of_isRefinedBy {v : Data.RISCV.Reg} {tv : RuntimeValue}
     tv = RuntimeValue.reg v := by
   cases tv <;> grind [RuntimeValue.isRefinedBy]
 
+/--
+A runtime value `tv` that refines a tensor runtime value `.tensor shape xs` is itself a tensor of
+the same shape, whose elements refine `xs`.
+-/
+theorem RuntimeValue.tensor_of_isRefinedBy {shape : Array Nat} {xs : Array RuntimeValue}
+    {tv : RuntimeValue} (h : RuntimeValue.tensor shape xs ⊒ tv) :
+    ∃ ys, tv = RuntimeValue.tensor shape ys ∧ xs ⊒ ys := by
+  cases tv with
+  | tensor tShape ys =>
+    obtain ⟨rfl, hys⟩ := isRefinedBy_tensor_iff.mp h
+    exact ⟨ys, rfl, hys⟩
+  | _ => simp [RuntimeValue.isRefinedBy] at h
+
+/--
+The tensors of shape `shape` read from the elements of a refined `tensor` value are refined, as
+tensors of the model, by those read from the elements of the refining value.
+-/
+theorem RuntimeValue.rel_ofArray_of_isRefinedBy {sShape tShape : Array Nat}
+    {xs ys : Array RuntimeValue} {shape : List Nat}
+    (h : RuntimeValue.tensor sShape xs ⊒ .tensor tShape ys) :
+    (Data.Tensor.ofArray shape xs).Rel RuntimeValue.isRefinedBy (Data.Tensor.ofArray shape ys) := by
+  obtain ⟨-, hsize, hall⟩ := isRefinedBy_tensor_iff.mp h
+  refine Data.Tensor.rel_ofArray fun i _ => ?_
+  by_cases hi : i < xs.size
+  · exact hall i hi
+  · rw [getElem!_neg xs i hi, getElem!_neg ys i (by omega)]
+    exact isRefinedBy_refl _
+
+/--
+The `tensor` values of the shapes and row-major elements of tensors refined as tensors of the
+model are refined.
+-/
+theorem RuntimeValue.tensor_toList_isRefinedBy_of_rel {T U : Data.Tensor RuntimeValue}
+    (h : T.Rel RuntimeValue.isRefinedBy U) :
+    RuntimeValue.tensor T.shape.toArray T.toList.toArray ⊒
+      .tensor U.shape.toArray U.toList.toArray := by
+  obtain ⟨hlen, hall⟩ := h.toList
+  refine isRefinedBy_tensor_iff.mpr ⟨by rw [h.1], by simpa using hlen, fun i hi => ?_⟩
+  simp only [List.size_toArray] at hi
+  simpa [getElem!_pos, hi, hlen ▸ hi] using hall i hi (hlen ▸ hi)
+
 /-- An array of one value is refined by the arrays of one value that refines it. -/
 @[simp]
 theorem RuntimeValue.singleton_isRefinedBy_iff {v : RuntimeValue} {b : Array RuntimeValue} :
