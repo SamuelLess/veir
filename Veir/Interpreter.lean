@@ -16,3 +16,4 @@ public import Veir.Dialects.Linalg.InterpreterCTreeLemmas
 public import Veir.Dialects.Linalg.InterpreterLemmas
 public import Veir.Dialects.Linalg.RefinementLemmas
 public import Veir.Dialects.Linalg.PackLemmas
+public import Veir.Dialects.Linalg.Bridge
