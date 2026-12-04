@@ -436,6 +436,41 @@ def RewritePattern.fromLocalRewrite (pattern : LocalRewritePattern OpInfo) : Rew
       return rewriter.eraseOp! op
 
 /--
+  Like `fromLocalRewrite`, but the matched operation is kept in place instead of being erased:
+  the new operations are inserted before it and the uses of its results are replaced, leaving
+  it without uses.
+
+  This supports matching operations with regions, which `PatternRewriter.eraseOp!` cannot erase.
+  The dead operation is left behind; note that `isTriviallyDead` also excludes operations with
+  regions, so neither the greedy driver nor DCE removes it.
+
+  As every match is reported as progress, the greedy driver only terminates if the pattern stops
+  matching once the uses of the results have been replaced, e.g., by requiring that the matched
+  operation has uses.
+-/
+def RewritePattern.fromLocalRewriteKeepOp (pattern : LocalRewritePattern OpInfo) :
+    RewritePattern OpInfo :=
+  fun rewriter op _opInBounds => do
+    -- Read the old results before the pattern consumes the context so it can update in place.
+    let oldResults := op.getResults! rewriter.ctx.raw
+    match pattern rewriter.ctx op with
+    -- error while applying pattern
+    | none => none
+    -- no match
+    | some (newCtx, none) => return {rewriter with ctx := newCtx, hasDoneAction := false}
+    -- match and rewrite
+    | some (newCtx, some (newOps, newRes)) =>
+      -- Reject invalid local replacements, as `fromLocalRewrite` does.
+      guard (newRes.size = op.getNumResults! newCtx.raw)
+      guard (∀ value ∈ newRes, value ∉ oldResults)
+      let mut rewriter := { rewriter with ctx := newCtx, hasDoneAction := true }
+      for newOp in newOps do
+        rewriter := rewriter.insertOp! newOp (InsertPoint.before op)
+      for (res, i) in newRes.zipIdx do
+        rewriter := rewriter.replaceValue! (op.getResult i) res
+      return rewriter
+
+/--
   Greedy pattern application: transforms a list of patterns into a single pattern that applies
   them repeatedly in order.
 -/

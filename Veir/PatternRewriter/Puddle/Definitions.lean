@@ -1,6 +1,7 @@
 module
 
 public import Veir.GlobalOpInfo
+public import Veir.PatternRewriter.Puddle.StaticInfo
 
 /-!
 # Puddle DSL
@@ -56,6 +57,8 @@ inductive HandleType (OpInfo : Type) [HasOpInfo OpInfo] where
 | value
 /-- A VeIR IR type. -/
 | type
+/-- The static information of an operation, e.g. a summary of its region (see `OpStaticInfo`). -/
+| staticInfo
 deriving Repr, @[expose] DecidableEq, Inhabited
 
 /--
@@ -71,19 +74,19 @@ deriving Repr, DecidableEq, Inhabited
 /-!
 ## Metadata tuples
 
-In the Puddle DSL, metadata is a generic term for types and operation properties. Both
-`MatchDecl.applyNative` and `CreateDecl.applyNative` need to translate between the concrete metadata
-values and the handles that denote them. We thus need to define a translation between the two
-representation types.
+In the Puddle DSL, metadata is a generic term for types, operation properties, and the static
+information of operations (`OpStaticInfo`). Both `MatchDecl.applyNative` and
+`CreateDecl.applyNative` need to translate between the concrete metadata values and the handles
+that denote them. We thus need to define a translation between the two representation types.
 
-`MetadataTuple.Atom` describes a single type or property handle, and `MetadataTuple.Shape`
-describes flat, right-associated tuples of those atoms. `IsMetadataTuple` witnesses that a type is
-a valid metadata tuple, and `MetadataTuple.Shape.Values` gives the corresponding concrete metadata
-type used during execution.
+`MetadataTuple.Atom` describes a single type, property, or static information handle, and
+`MetadataTuple.Shape` describes flat, right-associated tuples of those atoms. `IsMetadataTuple`
+witnesses that a type is a valid metadata tuple, and `MetadataTuple.Shape.Values` gives the
+corresponding concrete metadata type used during execution.
 -/
 
 /--
-An atom of a metadata tuple, which is either a type handle or a property handle.
+An atom of a metadata tuple, which is a type, property, or static information handle.
 Its type parameter represents the kind of handle it denotes.
 -/
 inductive MetadataTuple.Atom (OpInfo : Type) [HasOpInfo OpInfo] : Type → Type 1 where
@@ -91,12 +94,15 @@ inductive MetadataTuple.Atom (OpInfo : Type) [HasOpInfo OpInfo] : Type → Type 
 | type : MetadataTuple.Atom OpInfo (Handle OpInfo .type)
 /-- A property handle for an operation with opcode `opCode`. -/
 | property (opCode : OpInfo) : MetadataTuple.Atom OpInfo (Handle OpInfo (.prop opCode))
+/-- A static information handle. -/
+| staticInfo : MetadataTuple.Atom OpInfo (Handle OpInfo .staticInfo)
 
 /-- The concrete metadata type denoted by an atom's handle. -/
 @[expose, reducible]
 def MetadataTuple.Atom.Value {Handle : Type} : MetadataTuple.Atom OpInfo Handle → Type
 | .type => TypeAttr
 | .property opCode => propertiesOf opCode
+| .staticInfo => OpStaticInfo
 
 /--
 A flat right-associated tuple of type and property handles.
@@ -155,6 +161,9 @@ instance : IsMetadataTuple OpInfo (Handle OpInfo .type) :=
 instance (opCode : OpInfo) : IsMetadataTuple OpInfo (Handle OpInfo (.prop opCode)) :=
   ⟨.atom (.property opCode)⟩
 
+instance : IsMetadataTuple OpInfo (Handle OpInfo .staticInfo) :=
+  ⟨.atom .staticInfo⟩
+
 instance [tail : IsMetadataTuple OpInfo Tail] :
     IsMetadataTuple OpInfo (Handle OpInfo .type × Tail) :=
   ⟨.cons .type tail.shape⟩
@@ -162,6 +171,10 @@ instance [tail : IsMetadataTuple OpInfo Tail] :
 instance (opCode : OpInfo) [tail : IsMetadataTuple OpInfo Tail] :
     IsMetadataTuple OpInfo (Handle OpInfo (.prop opCode) × Tail) :=
   ⟨.cons (.property opCode) tail.shape⟩
+
+instance [tail : IsMetadataTuple OpInfo Tail] :
+    IsMetadataTuple OpInfo (Handle OpInfo .staticInfo × Tail) :=
+  ⟨.cons .staticInfo tail.shape⟩
 
 /-! Simplification rules for metadata tuple shapes. -/
 
@@ -174,12 +187,18 @@ instance (opCode : OpInfo) [tail : IsMetadataTuple OpInfo Tail] :
 @[simp] theorem IsMetadataTuple.shape_property :
     shape (Handles := Handle OpInfo (.prop opCode)) = .atom (.property opCode) := rfl
 
+@[simp] theorem IsMetadataTuple.shape_staticInfo :
+    shape (Handles := Handle OpInfo .staticInfo) = .atom .staticInfo := rfl
+
 @[simp] theorem IsMetadataTuple.shape_type_cons [tail : IsMetadataTuple OpInfo Tail] :
     shape (Handles := Handle OpInfo .type × Tail) = .cons .type tail.shape := rfl
 
 @[simp] theorem IsMetadataTuple.shape_property_cons [tail : IsMetadataTuple OpInfo Tail] :
     shape (Handles := Handle OpInfo (.prop opCode) × Tail) =
 .cons (.property opCode) tail.shape := rfl
+
+@[simp] theorem IsMetadataTuple.shape_staticInfo_cons [tail : IsMetadataTuple OpInfo Tail] :
+    shape (Handles := Handle OpInfo .staticInfo × Tail) = .cons .staticInfo tail.shape := rfl
 
 /-!
 ## Matcher phase
@@ -227,6 +246,11 @@ model of the patterns. So, the soundness of a pattern must not depend on the val
     (operation : Handle OpInfo .op)
     (inspect : IRContext OpInfo → OperationPtr → Option (MetadataValues OpInfo Outputs))
     (outputs : Outputs)
+/-- Bind `result` to the static information (`OpStaticInfo`) of the already-bound `operation`,
+such as a summary of its region. Unlike `inspectOperation`, this is meant to be reflected in the
+semantics, as the information with which the operation is interpreted; for now the semantics bind
+it without constraint. -/
+| staticInfo (operation : Handle OpInfo .op) (result : Handle OpInfo .staticInfo)
 /-- Identify an operation from the already-bound `result` or `results` handle, check every result
 handle against that operation, require the given opcode, operands, result types, and properties,
 and bind the discovered entities to their corresponding handles. -/
@@ -278,6 +302,18 @@ created operation and SSA results to `result` and `results`.
 | operation (opCode : OpInfo) (operands : Array (Handle OpInfo .value))
     (resultTypes : Array (Handle OpInfo .type))
     (properties : Handle OpInfo (.prop opCode))
+    (result : Handle OpInfo .op)
+    (results : Array (Handle OpInfo .value))
+/--
+Create an operation as `operation` does, with the static information bound to `info`
+(`OpStaticInfo`): the types of its operands and, for an operation that runs its region such as a
+`linalg.generic`, the body program from which its region is built. Creation fails if the created
+operation does not have this static information.
+-/
+| operationWithInfo (opCode : OpInfo) (operands : Array (Handle OpInfo .value))
+    (resultTypes : Array (Handle OpInfo .type))
+    (properties : Handle OpInfo (.prop opCode))
+    (info : Handle OpInfo .staticInfo)
     (result : Handle OpInfo .op)
     (results : Array (Handle OpInfo .value))
 /-- Run a pure metadata transformation and bind its output values to `outputs`. Returning `none`

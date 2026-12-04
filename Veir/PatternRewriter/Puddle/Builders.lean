@@ -146,6 +146,22 @@ protected def MatchProg.matchNative {Inputs : Type} [IsMetadataTuple OpCode Inpu
     })⟩
 
 /--
+Bind the static information (`OpStaticInfo`) of a matched operation, e.g. `root.op`, such as a
+summary of its region. The returned handle can be inspected by later `MatchProg.matchNative` guards
+and is meant to be the information with which the operation is interpreted in the semantics
+(which do not use it yet: they bind it without constraint).
+-/
+@[expose, inline]
+def MatchProg.staticInfo (operation : Handle OpCode .op) :
+    MatchProg.Builder (Handle OpCode .staticInfo) :=
+  ⟨fun state =>
+    let result := Handle.mk (OpInfo := OpCode) state.nextId
+    (result, { state with
+      nextId := state.nextId + 1
+      guardDecls := .staticInfo operation result :: state.guardDecls
+    })⟩
+
+/--
 Match a root operation given its opcode, operands, result types, and properties. This should be the
 last structural declaration in a Puddle match (besides guards), and should be called exactly once.
 At runtime, this is the entry point of the matcher. It returns a handle for accessing its concrete
@@ -202,6 +218,7 @@ namespace MetadataTuple.Atom
 def fresh {Handle : Type} : MetadataTuple.Atom OpCode Handle → Nat → Handle × Nat
 | .type, nextId => (⟨nextId⟩, nextId + 1)
 | .property _, nextId => (⟨nextId⟩, nextId + 1)
+| .staticInfo, nextId => (⟨nextId⟩, nextId + 1)
 
 end MetadataTuple.Atom
 
@@ -324,6 +341,29 @@ def CreateProg.operation (opCode : OpCode) (operands : Array (Handle OpCode .val
       nextId := state.nextId + resultTypes.size + 1
       decls :=
         .operation opCode operands resultTypes properties op res :: state.decls
+    })⟩
+
+/--
+Append an operation with the static information `info` to the creation program and return handles
+for it and its results. The static information gives the types of the operands, which the semantics
+of e.g. `linalg.pack` depend on, and the body program of a `linalg.generic`, from which its region
+is built. It is typically computed by `CreateProg.applyNative`.
+-/
+@[expose, inline]
+def CreateProg.operationWithInfo (opCode : OpCode) (operands : Array (Handle OpCode .value))
+    (resultTypes : Array (Handle OpCode .type)) (info : Handle OpCode .staticInfo)
+    (properties : PropertiesOrHandle opCode := .inl default) : CreateProg.Builder CreatedOpHandle :=
+  ⟨fun state =>
+    let (properties, state) := match properties with
+    | .inl properties => (CreateProg.property opCode properties).run state
+    | .inr properties => (properties, state)
+    let op := Handle.mk (OpInfo := OpCode) state.nextId
+    let res := (Array.range resultTypes.size).map fun index =>
+      Handle.mk (OpInfo := OpCode) (state.nextId + index + 1)
+    (⟨op, res⟩, {
+      nextId := state.nextId + resultTypes.size + 1
+      decls :=
+        .operationWithInfo opCode operands resultTypes properties info op res :: state.decls
     })⟩
 
 /--

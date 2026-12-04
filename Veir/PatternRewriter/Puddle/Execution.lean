@@ -38,6 +38,7 @@ inductive Binding (OpInfo : Type) [HasOpInfo OpInfo] where
 | value (value : ValuePtr)
 | type (type : TypeAttr)
 | property (opCode : OpInfo) (value : propertiesOf opCode)
+| staticInfo (info : OpStaticInfo)
 deriving DecidableEq
 
 /--
@@ -108,6 +109,14 @@ def getProperty (assignment : Assignment OpInfo)
     if h : actualOpCode = opCode then some (h ▸ value) else none
   | _ => none
 
+/-- Get the binding for a given static information handle. -/
+@[expose]
+def getStaticInfo (assignment : Assignment OpInfo)
+    (handle : Handle OpInfo .staticInfo) : Option OpStaticInfo :=
+  match assignment.getBinding handle with
+  | some (.staticInfo info) => some info
+  | _ => none
+
 /-- Get the bindings for an array of type handles. -/
 @[expose]
 def getTypes (assignment : Assignment OpInfo)
@@ -159,6 +168,12 @@ def bindProperty (assignment : Assignment OpInfo)
     (handle : Handle OpInfo (.prop opCode)) (value : propertiesOf opCode) :
     Option (Assignment OpInfo) :=
   Assignment.bind assignment handle (.property opCode value)
+
+/-- Bind a static information handle, or check that it already denotes the same information. -/
+@[expose, inline]
+def bindStaticInfo (assignment : Assignment OpInfo)
+    (handle : Handle OpInfo .staticInfo) (info : OpStaticInfo) : Option (Assignment OpInfo) :=
+  Assignment.bind assignment handle (.staticInfo info)
 
 /--
 Bind a list of value handles to values, or check that it already denotes the same values.
@@ -221,6 +236,7 @@ def resolve (metadataAtom : MetadataTuple.Atom OpInfo T) (assignment : Assignmen
   match metadataAtom with
   | .type => assignment.getType handle
   | .property _ => assignment.getProperty handle
+  | .staticInfo => assignment.getStaticInfo handle
 
 /-- Bind a metadata atom's handle in a concrete assignment. -/
 @[expose]
@@ -229,6 +245,7 @@ def bind (metadataAtom : MetadataTuple.Atom OpInfo T) (assignment : Assignment O
   match metadataAtom with
   | .type => assignment.bindType handle value
   | .property _ => assignment.bindProperty handle value
+  | .staticInfo => assignment.bindStaticInfo handle value
 
 end MetadataTuple.Atom
 
@@ -294,6 +311,11 @@ theorem resolve_property (assignment : Assignment OpInfo) {opCode : OpInfo}
   rfl
 
 @[simp]
+theorem resolve_staticInfo (assignment : Assignment OpInfo) (handle : Handle OpInfo .staticInfo) :
+    resolve assignment handle = assignment.getStaticInfo handle := by
+  rfl
+
+@[simp]
 theorem resolve_type_cons {Tail : Type} [IsMetadataTuple OpInfo Tail]
     (assignment : Assignment OpInfo) (handles : Handle OpInfo .type × Tail) :
     resolve assignment handles = do
@@ -308,6 +330,15 @@ theorem resolve_property_cons {Tail : Type} [IsMetadataTuple OpInfo Tail]
     (handles : Handle OpInfo (.prop opCode) × Tail) :
     resolve assignment handles = do
       let headValue ← assignment.getProperty handles.1
+      let tailValues ← resolve assignment handles.2
+      return (headValue, tailValues) := by
+  rfl
+
+@[simp]
+theorem resolve_staticInfo_cons {Tail : Type} [IsMetadataTuple OpInfo Tail]
+    (assignment : Assignment OpInfo) (handles : Handle OpInfo .staticInfo × Tail) :
+    resolve assignment handles = do
+      let headValue ← assignment.getStaticInfo handles.1
       let tailValues ← resolve assignment handles.2
       return (headValue, tailValues) := by
   rfl
@@ -329,6 +360,12 @@ theorem bind_property (assignment : Assignment OpInfo) {opCode : OpInfo}
     bind assignment handle value = assignment.bindProperty handle value := by
   rfl
 
+@[simp]
+theorem bind_staticInfo (assignment : Assignment OpInfo) (handle : Handle OpInfo .staticInfo)
+    (value : OpStaticInfo) :
+    bind assignment handle value = assignment.bindStaticInfo handle value := by
+  rfl
+
 end MetadataTuple
 
 /--
@@ -336,7 +373,7 @@ Interpret a single declarative match instruction, returning `none` if the match 
 assignment if it succeeds.
 -/
 @[expose, inline_if_reduce]
-def MatchDecl.run (decl : MatchDecl OpInfo) (ctx : IRContext OpInfo)
+def MatchDecl.run [HasStaticInfo OpInfo] (decl : MatchDecl OpInfo) (ctx : IRContext OpInfo)
     (assignment : Assignment OpInfo) : Option (Assignment OpInfo) := do
   match decl with
   | .operation opCode operands resultTypes property propertyHandle opHandle results _ =>
@@ -377,6 +414,9 @@ def MatchDecl.run (decl : MatchDecl OpInfo) (ctx : IRContext OpInfo)
     let operation ← Assignment.getOp assignment opHandle
     let values ← inspect ctx operation
     MetadataTuple.bind assignment outputs values
+  | .staticInfo opHandle infoHandle =>
+    let operation ← Assignment.getOp assignment opHandle
+    Assignment.bindStaticInfo assignment infoHandle (HasStaticInfo.staticInfo ctx operation)
   | applyNative inputs predicate =>
     let values ← MetadataTuple.resolve assignment inputs
     guard (predicate values)
@@ -387,7 +427,7 @@ Interpret a list of declarative match instructions, returning `none` if any matc
 updated assignment if all matches succeed.
 -/
 @[expose, inline_if_reduce]
-def MatchProg.runDecls (decls : List (MatchDecl OpInfo)) (ctx : IRContext OpInfo)
+def MatchProg.runDecls [HasStaticInfo OpInfo] (decls : List (MatchDecl OpInfo)) (ctx : IRContext OpInfo)
     (assignment : Assignment OpInfo) : Option (Assignment OpInfo) :=
   match decls with
   | [] => some assignment
@@ -400,7 +440,7 @@ Interpret a match program, returning `none` if any match fails, or an updated as
 match succeeds.
 -/
 @[expose, inline]
-def MatchProg.run (prog : MatchProg OpInfo α) (ctx : IRContext OpInfo)
+def MatchProg.run [HasStaticInfo OpInfo] (prog : MatchProg OpInfo α) (ctx : IRContext OpInfo)
     (root : OperationPtr) : Option (Assignment OpInfo) :=
   do
     /- Early exit speeds things up substantially, but remove this when we get
@@ -413,7 +453,7 @@ def MatchProg.run (prog : MatchProg OpInfo α) (ctx : IRContext OpInfo)
 
 /-- Successful matching of `root` by `prog`. -/
 @[expose]
-def MatchProg.Matches (prog : MatchProg OpInfo α) (ctx : IRContext OpInfo)
+def MatchProg.Matches [HasStaticInfo OpInfo] (prog : MatchProg OpInfo α) (ctx : IRContext OpInfo)
     (root : OperationPtr) (assignment : Assignment OpInfo) : Prop :=
   prog.run ctx root = some assignment
 
@@ -421,7 +461,7 @@ def MatchProg.Matches (prog : MatchProg OpInfo α) (ctx : IRContext OpInfo)
 Execute one creation declaration, returning any operations it creates and the updated assignment.
 -/
 @[expose]
-def CreateDecl.run (decl : CreateDecl OpInfo) (assignment : Assignment OpInfo)
+def CreateDecl.run [HasStaticInfo OpInfo] (decl : CreateDecl OpInfo) (assignment : Assignment OpInfo)
     (ctx : WfIRContext OpInfo) :
     Option (WfIRContext OpInfo × Array OperationPtr × Assignment OpInfo) := do
   match decl with
@@ -444,6 +484,23 @@ def CreateDecl.run (decl : CreateDecl OpInfo) (assignment : Assignment OpInfo)
       return (ctx, #[newOp], assignment)
     else
       none
+  | .operationWithInfo opCode operandHandles resultTypeHandles properties infoHandle opHandle
+      resultHandles =>
+    let operands ← Assignment.getValues assignment operandHandles
+    let resultTypes ← Assignment.getTypes assignment resultTypeHandles
+    let properties ← Assignment.getProperty assignment properties
+    let info ← Assignment.getStaticInfo assignment infoHandle
+    _root_.guard (resultHandles.size = resultTypes.size)
+    /- Create the new operation, with its regions, from the static information. -/
+    let (ctx, newOp) ← HasStaticInfo.createOp ctx opCode resultTypes operands properties info
+    /- The semantics of the pattern are stated for an operation with the static information
+    `info` (`CreateDecl.Models`), so check that the created operation has it: its operands have
+    the declared types, and the summary of its region is the declared body program. -/
+    _root_.guard (HasStaticInfo.staticInfo ctx.raw newOp = info)
+    let assignment ← Assignment.bindOp assignment opHandle newOp
+    let assignment ← Assignment.bindValues assignment resultHandles.toList
+      (newOp.getResults! ctx.raw).toList
+    return (ctx, #[newOp], assignment)
   | .type value result =>
     let assignment ← Assignment.bindType assignment result value
     return (ctx, #[], assignment)
@@ -458,7 +515,7 @@ Execute creation declarations in program order, returning newly created operatio
 updated assignment.
 -/
 @[expose]
-def CreateProg.runDecls (decls : List (CreateDecl OpInfo)) (ctx : WfIRContext OpInfo)
+def CreateProg.runDecls [HasStaticInfo OpInfo] (decls : List (CreateDecl OpInfo)) (ctx : WfIRContext OpInfo)
     (assignment : Assignment OpInfo) :
     Option (WfIRContext OpInfo × Array OperationPtr × Assignment OpInfo) :=
   match decls with
@@ -472,7 +529,7 @@ def CreateProg.runDecls (decls : List (CreateDecl OpInfo)) (ctx : WfIRContext Op
 Execute a Puddle creation program. Operations that are created in the process are left uninserted.
 -/
 @[expose]
-def CreateProg.run (prog : CreateProg OpInfo α) (assignment : Assignment OpInfo)
+def CreateProg.run [HasStaticInfo OpInfo] (prog : CreateProg OpInfo α) (assignment : Assignment OpInfo)
     (ctx : WfIRContext OpInfo) :
     Option (WfIRContext OpInfo × Array OperationPtr × Assignment OpInfo) :=
   CreateProg.runDecls prog.decls ctx assignment
@@ -482,7 +539,7 @@ def CreateProg.run (prog : CreateProg OpInfo α) (assignment : Assignment OpInfo
 Matcher rejection returns a nonfatal no-match result. After matching succeeds, any failure
 is a fatal rewrite error. -/
 @[expose, specialize rule]
-def Pattern.interpret (rule : Pattern OpInfo) : LocalRewritePattern OpInfo :=
+def Pattern.interpret [HasStaticInfo OpInfo] (rule : Pattern OpInfo) : LocalRewritePattern OpInfo :=
   fun ctx root =>
     /- First, run the matcher. -/
     match rule.matcher.run ctx.raw root with
@@ -512,8 +569,25 @@ This function is more efficient than `Pattern.interpret` because it allows the L
 initialize things only once, rather than reinitializing them for each application of the pattern.
 -/
 @[expose, specialize rule]
-def Pattern.compile (rule : Pattern OpInfo) : CompiledPattern OpInfo :=
+def Pattern.compile [HasStaticInfo OpInfo] (rule : Pattern OpInfo) : CompiledPattern OpInfo :=
   ⟨RewritePattern.fromLocalRewrite (Pattern.interpret rule)⟩
+
+/--
+Compile a Puddle rule like `Pattern.compile`, but keep the matched root in place, without uses,
+instead of erasing it (`RewritePattern.fromLocalRewriteKeepOp`). This is needed for roots with
+regions, such as `linalg.generic`, which `PatternRewriter.eraseOp!` cannot erase.
+
+A root without uses is not matched: the dead root stays in the IR, so the greedy driver would
+otherwise match it again forever. Replacing its results has no effect anyway.
+
+This is a separate entry point rather than a change of `Pattern.compile`, so that patterns on
+region-free roots keep erasing them, and the execution of the existing patterns is unchanged.
+-/
+@[expose, specialize rule]
+def Pattern.compileKeepOp [HasStaticInfo OpInfo] (rule : Pattern OpInfo) :
+    CompiledPattern OpInfo :=
+  ⟨RewritePattern.fromLocalRewriteKeepOp fun ctx root =>
+    if root.hasUses! ctx.raw then Pattern.interpret rule ctx root else some (ctx, none)⟩
 
 end
 

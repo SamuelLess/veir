@@ -38,6 +38,7 @@ def Pattern.Supported (rule : Pattern OpCode) : Prop :=
   (∀ decl ∈ rule.creation.decls,
     match decl with
     | .operation opCode .. => HasOpInfo.isTerminator opCode = false
+    | .operationWithInfo opCode .. => HasOpInfo.isTerminator opCode = false
     | _ => True)
 
 /-!
@@ -95,6 +96,10 @@ def MatchDecl.Models (root : Handle OpCode .op) (decl : MatchDecl OpCode)
   | @MatchDecl.inspectOperation _ _ _ outputBundle _ _ outputs =>
     /- Ignore contextual rejection and require validity for every derived metadata value. -/
     ∀ values, k (MetadataTuple.bindSemantic (self := outputBundle) assignment outputs values)
+  | .staticInfo _ infoHandle =>
+    /- Operations are not yet interpreted with their static information, so it is bound without
+    constraint, like a contextual inspection. -/
+    ∀ info, k (assignment.bindStaticInfo infoHandle info)
   | MatchDecl.applyNative (hInputs := inputBundle) inputs predicate =>
     match MetadataTuple.resolveSemantic (self := inputBundle) assignment inputs with
     | some values => predicate values = true → k assignment
@@ -164,6 +169,9 @@ def CreateDecl.semantics (decl : CreateDecl OpCode) (assignment : SemanticAssign
         SemanticAssignment.bindValues values assignment resultHandles.toList resultTypes | fail
       next assignment memory
     | _, _, _ => fail
+  /- Operations are not yet interpreted with their static information, so creating an operation
+  from it, e.g. with a region, is not justified: a failing target refines no source. -/
+  | .operationWithInfo .. => fail
   | @CreateDecl.applyNative _ _ _ _ inputBundle outputBundle inputs rewrite outputs =>
     match MetadataTuple.resolveSemantic (self := inputBundle) assignment inputs >>= rewrite with
     | none => fail
