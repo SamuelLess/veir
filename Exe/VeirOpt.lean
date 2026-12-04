@@ -21,6 +21,7 @@ import Veir.Passes.RegisterSpilling.RegisterSpilling
 import Veir.Passes.RegisterAllocation.RegisterPrecolouring
 import Veir.Passes.ModArithToArith
 import Veir.Passes.ArithToLLVM
+import Veir.Passes.LinalgPuddle
 import Veir.Passes.Canonicalize
 import Veir.Passes.Legalization.RISCV64LegalizerInfo
 import Veir.Passes.Legalization.RISCV64PreLegalizerCombiner
@@ -60,7 +61,8 @@ def availablePasses : Std.HashMap String (Pass OpCode) :=
      PreLegalizerCombinerRISCV64Pass,
      PostLegalizerCombinerRISCV64Pass,
      CirToStdPass,
-     LLVMToGMIRPass ] : List (Pass OpCode)).foldl
+     LLVMToGMIRPass,
+     LinalgPuddlePass ] : List (Pass OpCode)).foldl
     (fun m pass => m.insert pass.name pass)
     (Std.HashMap.emptyWithCapacity 16)
 
