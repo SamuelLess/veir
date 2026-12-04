@@ -115,6 +115,63 @@ running as before (see `CTree.CanInterpretTo`). -/
 example : CTree.Pattern.Supported matchTwoLoads := by
   unfold matchTwoLoads
   unfoldPuddleBuilder
-  simp [CTree.Pattern.Supported, is_terminator]
+  simp [CTree.Pattern.Supported, is_terminator, OpCode.runsRegions]
 
 end CTreeMatchPurityTest
+
+namespace CTreeRegionTest
+
+/-- Match a `linalg.generic` as the producer of the operand of a `linalg.unpack`. -/
+private def unpackOfGeneric : Pattern OpCode :=
+  Pattern.Builder
+    (do
+      let ty ← MatchProg.type (Attr := TypeAttr)
+      let x ← MatchProg.value ty
+      let init ← MatchProg.value ty
+      let generic ← MatchProg.operation (.linalg .generic) #[x, init] #[ty]
+      let dest ← MatchProg.value ty
+      let root ← MatchProg.root (.linalg .unpack) #[generic.res[0]!, dest] #[ty]
+      return (x, root.properties))
+    (fun (x, _) => pure x)
+    (fun x => x)
+
+/- A non-root match that runs its regions is forbidden: non-root generics with a projection body
+are deferred to elementwise fusion. -/
+example : ¬ CTree.Pattern.Supported unpackOfGeneric := by
+  unfold unpackOfGeneric
+  unfoldPuddleBuilder
+  simp [CTree.Pattern.Supported, is_terminator, get_effects, OpCode.runsRegions]
+
+/-- The same pattern with the `linalg.generic` as root is supported. -/
+private def genericRoot : Pattern OpCode :=
+  Pattern.Builder
+    (do
+      let ty ← MatchProg.type (Attr := TypeAttr)
+      let x ← MatchProg.value ty
+      let init ← MatchProg.value ty
+      let root ← MatchProg.root (.linalg .generic) #[x, init] #[ty]
+      return (x, root.properties))
+    (fun (x, _) => pure x)
+    (fun x => x)
+
+example : CTree.Pattern.Supported genericRoot := by
+  unfold genericRoot
+  unfoldPuddleBuilder
+  simp [CTree.Pattern.Supported, is_terminator, get_effects, OpCode.runsRegions]
+
+/- Without a summary of its body, a `linalg.generic` has no semantics (`rootSemantics` is `none`,
+so a pattern rooted at it is not valid, and creating it is `fail`); every other operation does. -/
+example : (({} : OpStaticInfo).interprets (.linalg .generic)) = false := rfl
+example : (({ bodyProgram? := some (.projection #[0]) } : OpStaticInfo).interprets
+    (.linalg .generic)) = true := by
+  simp [OpStaticInfo.interprets, OpStaticInfo.bodyProjection?, BodyProgram.projection?_projection]
+example (info : OpStaticInfo) : info.interprets (.linalg .pack) = true := rfl
+
+/- Creating a `linalg.generic` without a summary of its body is `fail`, which refines no source. -/
+example (props : propertiesOf (.linalg .generic : OpCode)) (resultTypes : Array TypeAttr)
+    (operands : Array RuntimeValue) (memory : MemoryState) :
+    CTree.createdSemantics (.linalg .generic) props {} resultTypes operands memory = fail := by
+  simp [CTree.createdSemantics, OpStaticInfo.interprets, OpCode.runsRegions,
+    OpStaticInfo.bodyProjection?]
+
+end CTreeRegionTest
