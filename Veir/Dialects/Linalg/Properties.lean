@@ -169,6 +169,107 @@ def LinalgGenericProperties.verifyIndexingMaps (props : LinalgGenericProperties)
         if c < 0 ∨ c ≥ size then
           throw s!"constant {c} in indexing map #{k} is out of bounds for a dimension of size {size}"
 
+/-! ## `linalg.pack` and `linalg.unpack`
+
+`linalg.pack` and `linalg.unpack` relayout a tensor into tiles and back (see
+`Veir/Dialects/Linalg/Relayout.lean`). VeIR supports static tile sizes only, i.e. no
+`inner_tiles` operands: `static_inner_tiles` holds every tile size.
+-/
+
+/-- Properties of `linalg.pack`. `outer_dims_perm` is empty if absent. The `operandSegmentSizes`
+of MLIR, `[1, 1, p, 0]`, is decoded into `hasPaddingValue` (`p = 1`). -/
+structure LinalgPackProperties where
+  innerDimsPos : Array Int
+  staticInnerTiles : Array Int
+  outerDimsPerm : Array Int := #[]
+  hasPaddingValue : Bool := false
+deriving Inhabited, Repr, Hashable, DecidableEq
+
+/-- Properties of `linalg.unpack`. `outer_dims_perm` is empty if absent. -/
+structure LinalgUnpackProperties where
+  innerDimsPos : Array Int
+  staticInnerTiles : Array Int
+  outerDimsPerm : Array Int := #[]
+deriving Inhabited, Repr, Hashable, DecidableEq
+
+/-- Read the `i64` dense array property `field` of the operation `instrName`, if present. -/
+def Linalg.optionalDenseI64Property (instrName field : String)
+    (attrDict : Std.HashMap ByteArray Attribute) : Except String (Option (Array Int)) := do
+  let some attr := attrDict[field.toUTF8]? | return none
+  let .denseArrayAttr array := attr
+    | throw s!"{instrName}: expected '{field}' to be a dense array attribute, but got {attr}"
+  if array.elementType ≠ .signless 64 then
+    throw s!"{instrName}: expected '{field}' to be an i64 dense array attribute"
+  return some array.values
+
+/-- Read the properties shared by `linalg.pack` and `linalg.unpack`: `inner_dims_pos`,
+`static_inner_tiles` and the optional `outer_dims_perm`. -/
+def Linalg.relayoutFromAttrDict (instrName : String) (names : List String)
+    (attrDict : Std.HashMap ByteArray Attribute) :
+    Except String (Array Int × Array Int × Array Int) := do
+  if let some (key, _) := attrDict.toArray.find? (fun (key, _) =>
+      !names.contains (String.fromUTF8! key)) then
+    throw s!"{instrName}: unexpected property '{String.fromUTF8! key}'"
+  let some innerDimsPos ← Linalg.optionalDenseI64Property instrName "inner_dims_pos" attrDict
+    | throw s!"{instrName}: requires attribute 'inner_dims_pos'"
+  let some staticInnerTiles ←
+      Linalg.optionalDenseI64Property instrName "static_inner_tiles" attrDict
+    | throw s!"{instrName}: requires attribute 'static_inner_tiles'"
+  let outerDimsPerm ← Linalg.optionalDenseI64Property instrName "outer_dims_perm" attrDict
+  return (innerDimsPos, staticInnerTiles, outerDimsPerm.getD #[])
+
+def LinalgPackProperties.fromAttrDict (attrDict : Std.HashMap ByteArray Attribute) :
+    Except String LinalgPackProperties := do
+  let instrName := "linalg.pack"
+  let (innerDimsPos, staticInnerTiles, outerDimsPerm) ← Linalg.relayoutFromAttrDict instrName
+    ["inner_dims_pos", "static_inner_tiles", "outer_dims_perm", "operandSegmentSizes"] attrDict
+  let some sizesAttr := attrDict["operandSegmentSizes".toUTF8]?
+    | throw s!"{instrName}: requires attribute 'operandSegmentSizes'"
+  let .denseArrayAttr sizes := sizesAttr
+    | throw s!"{instrName}: expected 'operandSegmentSizes' to be a dense array attribute, \
+        but got {sizesAttr}"
+  if sizes.elementType ≠ .signless 32 then
+    throw s!"{instrName}: expected 'operandSegmentSizes' to be an i32 dense array attribute"
+  let #[1, 1, padding, tiles] := sizes.values
+    | throw s!"{instrName}: expected 'operandSegmentSizes' to be [1, 1, 0 or 1, 0], \
+        but got {sizes.values}"
+  if tiles ≠ 0 then
+    throw s!"{instrName}: dynamic inner tiles are not supported"
+  if padding ≠ 0 ∧ padding ≠ 1 then
+    throw s!"{instrName}: expected at most one padding value"
+  return { innerDimsPos, staticInnerTiles, outerDimsPerm, hasPaddingValue := padding = 1 }
+
+/-- The shared properties of `linalg.pack` and `linalg.unpack`, as MLIR spells them;
+`outer_dims_perm` is omitted when empty. -/
+def Linalg.relayoutToAttrDict (innerDimsPos staticInnerTiles outerDimsPerm : Array Int) :
+    Std.HashMap ByteArray Attribute := Id.run do
+  let mut dict : Std.HashMap ByteArray Attribute := Std.HashMap.emptyWithCapacity 4
+  dict := dict.insert "inner_dims_pos".toUTF8
+    (.denseArrayAttr { elementType := .signless 64, values := innerDimsPos })
+  dict := dict.insert "static_inner_tiles".toUTF8
+    (.denseArrayAttr { elementType := .signless 64, values := staticInnerTiles })
+  if !outerDimsPerm.isEmpty then
+    dict := dict.insert "outer_dims_perm".toUTF8
+      (.denseArrayAttr { elementType := .signless 64, values := outerDimsPerm })
+  return dict
+
+def LinalgPackProperties.toAttrDict (props : LinalgPackProperties) :
+    Std.HashMap ByteArray Attribute :=
+  let padding : Int := if props.hasPaddingValue then 1 else 0
+  (Linalg.relayoutToAttrDict props.innerDimsPos props.staticInnerTiles props.outerDimsPerm).insert
+    "operandSegmentSizes".toUTF8
+    (.denseArrayAttr { elementType := .signless 32, values := #[1, 1, padding, 0] })
+
+def LinalgUnpackProperties.fromAttrDict (attrDict : Std.HashMap ByteArray Attribute) :
+    Except String LinalgUnpackProperties := do
+  let (innerDimsPos, staticInnerTiles, outerDimsPerm) ← Linalg.relayoutFromAttrDict
+    "linalg.unpack" ["inner_dims_pos", "static_inner_tiles", "outer_dims_perm"] attrDict
+  return { innerDimsPos, staticInnerTiles, outerDimsPerm }
+
+def LinalgUnpackProperties.toAttrDict (props : LinalgUnpackProperties) :
+    Std.HashMap ByteArray Attribute :=
+  Linalg.relayoutToAttrDict props.innerDimsPos props.staticInnerTiles props.outerDimsPerm
+
 end
 
 end Veir
