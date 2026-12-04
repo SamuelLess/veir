@@ -7,6 +7,7 @@ public import Veir.Dialects.Builtin.Interpreter
 public import Veir.Dialects.LLVM.Interpreter
 public import Veir.Dialects.GMIR.Interpreter
 public import Veir.Dialects.RISCV.Interpreter
+public import Veir.Dialects.Linalg.Interpreter
 
 public section
 
@@ -39,24 +40,30 @@ def interpretOp' (opType : OpCode) (properties : propertiesOf opType)
     Builtin.interpretOpCTree opType properties resultTypes operands blockOperands mem
   | .func .call => interpretCall Func.callInterface properties operands mem
   | .riscv_cf .call => interpretCall Riscv_Cf.callInterface properties operands mem
+  /- `linalg.yield` terminates the region of a `linalg.generic`, returning its operands. -/
+  | .linalg .yield => pure (#[], mem, some (.return operands))
   /- Other dialects rely on lifting the `Interp`-based interpreter. -/
   | opType =>
     monadLift <| Veir.interpretOp' opType properties resultTypes operands blockOperands mem
 
-set_option linter.unusedVariables false in
 /--
 Interpret an opcode like `interpretOp'`, given in addition the types of its operands.
 The interpreter may call the regions of the operation through `callOpRegion`, which
 triggers an `OpRegionE` effect.
 
-For now, every opcode is interpreted by `interpretOp'`, which does not call regions.
+`linalg.generic` runs its region once per iteration point. All other opcodes are
+interpreted by `interpretOp'`.
 -/
 def interpretRegionOp' (opType : OpCode) (properties : propertiesOf opType)
     (resultTypes operandTypes : Array TypeAttr) (operands : Array RuntimeValue)
     (blockOperands : Array BlockPtr) (mem : MemoryState) (regions : Array RegionPtr := #[])
     : OpRegionTree (Array RuntimeValue × MemoryState × Option ControlFlowAction) :=
-  CTree.interp CTree.trigger
-    (interpretOp' opType properties resultTypes operands blockOperands mem regions)
+  match opType with
+  | .linalg .generic =>
+    Linalg.interpretGenericCTree properties resultTypes operandTypes operands mem
+  | opType =>
+    CTree.interp CTree.trigger
+      (interpretOp' opType properties resultTypes operands blockOperands mem regions)
 
 end CTree
 
