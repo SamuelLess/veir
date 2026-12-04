@@ -5,6 +5,7 @@ import UnitTest.Parser
 import UnitTest.AttrParser
 import UnitTest.LinalgModel
 import UnitTest.LinalgInterpreter
+import UnitTest.LinalgPack
 import UnitTest.Tensor
 import UnitTest.MlirParser
 import UnitTest.IR.Operation

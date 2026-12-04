@@ -7,7 +7,7 @@ public import Veir.Dialects.Builtin.Interpreter
 public import Veir.Dialects.LLVM.Interpreter
 public import Veir.Dialects.GMIR.Interpreter
 public import Veir.Dialects.RISCV.Interpreter
-public import Veir.Dialects.Linalg.Interpreter
+public import Veir.Dialects.Linalg.Pack
 
 public section
 
@@ -51,7 +51,8 @@ Interpret an opcode like `interpretOp'`, given in addition the types of its oper
 The interpreter may call the regions of the operation through `callOpRegion`, which
 triggers an `OpRegionE` effect.
 
-`linalg.generic` runs its region once per iteration point. All other opcodes are
+`linalg.generic` runs its region once per iteration point, and `linalg.pack` and
+`linalg.unpack` are pure functions of their operands and types. All other opcodes are
 interpreted by `interpretOp'`.
 -/
 def interpretRegionOp' (opType : OpCode) (properties : propertiesOf opType)
@@ -61,6 +62,13 @@ def interpretRegionOp' (opType : OpCode) (properties : propertiesOf opType)
   match opType with
   | .linalg .generic =>
     Linalg.interpretGenericCTree properties resultTypes operandTypes operands mem
+  /- `linalg.pack` needs the type of its source, which gives the unpacked shape. -/
+  | .linalg .pack => do
+    let results ← monadLift (Linalg.interpretPack properties resultTypes operandTypes operands)
+    pure (results, mem, none)
+  | .linalg .unpack => do
+    let results ← monadLift (Linalg.interpretUnpack properties resultTypes operands)
+    pure (results, mem, none)
   | opType =>
     CTree.interp CTree.trigger
       (interpretOp' opType properties resultTypes operands blockOperands mem regions)
